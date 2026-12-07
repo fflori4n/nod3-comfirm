@@ -105,6 +105,7 @@ constexpr const char* main_tag{COLOR_GRAY "MAIN" COLOR_WHITE};
 constexpr const char* sys_up_tag{COLOR_GRAY "SYS-UP" COLOR_WHITE};
 constexpr const char* usr_cfg_tag{COLOR_GRAY "USR_CFG" COLOR_WHITE};
 constexpr const char* i2c_tag{COLOR_GRAY "I2C" COLOR_WHITE};
+constexpr const char* nightman_tag{COLOR_YELLOW "NIGHTMAN" COLOR_WHITE};
 
 
 
@@ -130,14 +131,23 @@ constexpr const char* i2c_tag{COLOR_GRAY "I2C" COLOR_WHITE};
 #include "ds18b20/ds18b20.h"
 #include "tmstamp_measurement/tmstamp_measurement.h"
 
-
-
+#include <cstddef>
+#include <cstdio>
 
 class Main final{
 public:
     static esp_err_t init(void);
     static void loop(void);
 };
+
+typedef struct bmx_info_t{
+    float temperature_degc;         /* bmx0_temp */
+    float rel_humidity_percent;     /* bmx0_humy */
+    float masl_pressure_mbar;       /* bmx0_patm */
+    float abs_humidity_gm3;         /* bmx0_habs */
+    float sat_humidity_gm3;         /* bmx0_hsat */
+    float dew_point_degc;           /* bmx0_dewp */
+}bmx_info_t;
 
 class bmx280_sensor{
 
@@ -197,6 +207,44 @@ class bmx280_sensor{
         float masl_pressure_mbar = 0;
 
 
+    esp_err_t get_service_data(char (*text_buffer) [2048]){
+
+        if (text_buffer == nullptr)
+        {
+            return ESP_ERR_INVALID_ARG;
+        }
+        
+        #define JSON_STR(...) #__VA_ARGS__
+        constexpr minified_json_t sensor_data_template(JSON_STR(
+            "bmx0_temp": %0.2f,
+            "bmx0_humy": %0.2f,
+            "bmx0_patm": %0.2f,
+            "bmx0_habs": %0.2f,
+            "bmx0_hsat": %0.2f,
+            "bmx0_dewp": %0.2f,
+            "bmx0_dpd" : %0.2f,
+            "bmx0_vpd" : %0.2f
+        ));
+
+
+        int16_t res = snprintf((*text_buffer), 2048, sensor_data_template.data, 
+            temperature,
+            humidity,
+            (pressure/100.0),
+            (absolute_humidity/1000),
+            (saturation_humidity/1000),
+            calculate_dew_point(temperature, humidity),
+            calculate_dpd(temperature, humidity),
+            calculate_vpd(temperature, humidity)
+        );
+
+        if ((res < 0) || (res >= 2048))
+        {
+            return ESP_FAIL;
+        }
+
+        return ESP_OK;
+    }
 
     esp_err_t begin(i2c_port_t& i2c_port, const uint8_t i2c_addr, const char* sensor_prefix, float sensor_calibration_offset){
 
@@ -227,6 +275,10 @@ class bmx280_sensor{
 
     esp_err_t read(void)
     {
+
+        time_t systime_unix = time(0);
+        esp_err_t systime_validity = Ntp_time::get_system_time_unix(systime_unix);
+
         esp_err_t res = bmx280_setMode(bmx280_sens_pointer, BMX280_MODE_FORCE);
         uint16_t i =0;
 
@@ -241,11 +293,8 @@ class bmx280_sensor{
             res = ESP_FAIL;
         }
 
-        auto [rtc_now, time_reliability, mcu_time_tm] = Ntp_time::evaluate_mcu_rtc();
-        (void)mcu_time_tm;
-          
-        double dHumi = ((humidity - prev_humidity) * 60) / (rtc_now - last_reading);
-        double dTemp = ((temperature - prev_temperature) * 60) / (rtc_now - last_reading);
+        double dHumi = ((humidity - prev_humidity) * 60) / (systime_unix - last_reading);
+        double dTemp = ((temperature - prev_temperature) * 60) / (systime_unix - last_reading);
 
 
         masl_pressure_mbar = ((float)(pressure * masl_pressure_compensation_factor) / 100.0) + 18.0;
@@ -259,7 +308,7 @@ class bmx280_sensor{
         
         if(ESP_OK == res)
         {
-            last_reading = rtc_now;
+            last_reading = systime_unix;
             prev_temperature = temperature;
             prev_pressure = pressure;
             prev_humidity = humidity;
@@ -286,6 +335,51 @@ class bmx280_sensor{
             return ESP_FAIL;
         }
         return ESP_OK;
+    }
+
+    float calculate_dew_point(float temperature, float humidity)
+    {
+        if (humidity <= 0.0f || humidity > 100.0f)
+            return 0;
+
+        const float a = 17.62f;
+        const float b = 243.12f;
+
+        float gamma = logf(humidity / 100.0f) + (a * temperature) / (b + temperature);
+        return (b * gamma) / (a - gamma);
+    }
+
+    float calculate_dpd(float temperature_degc, float humidity_percent)
+    {
+        if (humidity_percent <= 0.0f || humidity_percent > 100.0f)
+            return 0;
+
+        constexpr float a = 17.62f;
+        constexpr float b = 243.12f;
+
+        float gamma = logf(humidity_percent / 100.0f)
+                    + (a * temperature_degc) / (b + temperature_degc);
+
+        float dew_point = (b * gamma) / (a - gamma);
+
+        return temperature_degc - dew_point;
+    }
+
+    float calculate_vpd(float temperature_degc, float humidity_percent)
+    {
+        if (humidity_percent < 0.0f || humidity_percent > 100.0f)
+            return NAN;
+
+        constexpr float a = 17.62f;
+        constexpr float b = 243.12f;
+
+        float saturation_pressure = 0.61094f *
+            expf((a * temperature_degc) / (b + temperature_degc));
+
+        float vpd = saturation_pressure *
+            (1.0f - humidity_percent / 100.0f);
+
+        return vpd;
     }
 
     esp_err_t get_service_data_report(char *text_buffer, int16_t text_buffer_size, std::string bmx_label)

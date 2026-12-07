@@ -3,52 +3,65 @@
 #include "websoc_credentials.h"
 
 constexpr char *ha_websoc_log_tag{COLOR_GRAY "HAWEBSOC" COLOR_WHITE};
-constexpr uint16_t request_txrxbuffer_len{2048};
-static char rxtx_buffer[request_txrxbuffer_len];
+constexpr uint16_t request_txrxbuffer_len{1024};
+static char tx_wstext_buffer[request_txrxbuffer_len];
 
+constexpr size_t ha_minimum_response_len{sizeof("{\"type\":\"auth_ok\",\"ha_version\":\"2026.9.3\"}")/sizeof(char)};
 
+typedef struct {    
+    uint8_t op_code;
+    size_t data_len;
+    size_t payload_offset;                 
+    char rx_buffer[1024];
 
-typedef struct {
-    int data_len;    
-    uint8_t op_code;                       
-    char rx_buffer[request_txrxbuffer_len];
-    bool processed;
+    size_t expected_len = 0;
+    size_t received_len = 0;
+    bool assembling = false;
   } esp_websocket_rx_data_t;
 
-  esp_websocket_rx_data_t websoc_rx_data;
+  QueueHandle_t websoc_rx_data_queue;
+  esp_websocket_rx_data_t rx_packet;
+  esp_websocket_rx_data_t rx_packet_analized;
   
-
-  enum class websoc_status_t{
-
+  enum class websoc_status_t
+  {
     websoc_sts_not_initialized = 0,
     websoc_sts_not_connected,
-    websoc_sts_not_disconnected,
-    websoc_sts_attempting_connect,
     websoc_sts_connected,
-    websoc_sts_connected_authed,
-    websoc_sts_error,
-    websoc_sts_error_wait_reset
-
+    websoc_sts_connected_authed
   };
 
-  websoc_status_t socket_status;
-
+  std::atomic<websoc_status_t> socket_status; /* TODO: To atomic or not to? hmm... */
+  static inline std::mutex ws_event_hanler_mutex{};
+  
 class Homeassistant_websocket
 {
 
 public:
-  char* ha_websoc_header_template = "{\"id\":%%d,\"type\":\"call_service\",\"domain\":\""HA_INTEGRATION_DOMAIN"\",\"service\":\""HA_DEVICE_NAME".set_values\",\"service_data\":{%s}}";
+  /* NOTE: TODO: server will disconnect the client in case the JSON is invalid, it will show up as an error on server side, but client will not be notified, or at least I am not sure how it will be. */
+  char* ha_websoc_header_template = "{\"id\":%%d,\"type\":\"call_service\",\"domain\":\""HA_INTEGRATION_DOMAIN"\",\"service\":\""HA_DEVICE_NAME".set_values\",\"service_data\":{%s}, \"return_response\": "HA_USE_RETRESPONSE"}";
 
 private:
   static constexpr const char *ha_websoc_endpoint{CRED_WEBSOCK_URL};
   static constexpr const char *ha_websoc_token{CRED_WEBSOCK_HA_TOKEN};
+  static constexpr const char *ha_websoc_task_name{};
   static constexpr const char *ha_websoc_auth_template{"{\"type\":\"auth\",\"access_token\":\"%s\"}"};
   static constexpr const char *ha_websoc_ping_template{"{\"id\":%d,\"type\":\"ping\"}"};
   static constexpr const char *const dbgResultLabels[] = {"Response "COLOR_GREEN"OK"COLOR_GRAY, "Response "COLOR_RED"NEGATIVE"COLOR_GRAY, COLOR_RED"TIMEOUT"COLOR_GRAY, COLOR_RED"ERROR"COLOR_GRAY};
 
-  static constexpr uint16_t poll_rx_buffer_ms{1};
+  static constexpr uint16_t poll_rx_buffer_ms{50};
 
 public:
+  
+  static inline constexpr esp_websocket_client_config_t default_websocket_config = {
+    .uri = ha_websoc_endpoint,
+    .disable_auto_reconnect = true,
+    .task_name = HAWS_TASK_NAME,
+    .pingpong_timeout_sec = 60,
+    .disable_pingpong_discon = false,
+    .network_timeout_ms = 5000,
+  };
+
   esp_websocket_client_config_t websocket_cfg = {};
   esp_websocket_client_handle_t websoc_client_handle;
   bool websoc_init_completed = false;
@@ -70,15 +83,19 @@ private:
 
     return (op_code < 6) ? op_code_strings[op_code] : op_code_strings[6];
   }
-
   static void event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data);
 
-  esp_err_t init(void);
+  
   esp_err_t connect(void);
-  esp_err_t waitForResponse(const char* positiveRespKey,const char* negativeRespKey, uint16_t timeout, uint16_t expected_resp_id);
+  esp_err_t waitForResponse(const char* positiveRespKey,const char* negativeRespKey, uint16_t timeout, uint16_t expected_resp_id, bool clear_rx_queue);
+  esp_err_t ws_send_text(esp_websocket_client_handle_t client, const char *data, int len, TickType_t timeout);
 
 public:
-  Homeassistant_websocket(void) { websocket_cfg.uri = ha_websoc_endpoint; }
+  Homeassistant_websocket(void)
+  {
+    websoc_rx_data_queue = xQueueCreate(1, sizeof(esp_websocket_rx_data_t));
+  }
+  esp_err_t init(void);
   esp_err_t send_text(char *tx_text, char *positive_response_key, char *negative_response_key, uint16_t response_timeout_ms, uint8_t reattempt_send, uint16_t pause_after_attempt);
   esp_err_t ping(uint8_t numberOfRetries, uint16_t pauseBetweenRetries);
   esp_err_t disconnect(void);

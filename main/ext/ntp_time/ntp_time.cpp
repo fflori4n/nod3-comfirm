@@ -11,21 +11,21 @@ Ntp_time::Ntp_time(void){
     tzset();
 }
 
-void Ntp_time::print_time(time_t& unix_time){
+// void Ntp_time::print_time(time_t& unix_time){
 
-    localtime_r(&unix_time, &tmCurrentTime);
-    strftime(strftimeBuffer, sizeof(strftimeBuffer), "%c", &tmCurrentTime);
-    ESP_LOGI("TIME_RTC", "Uptime: %lld, Unix: %lld, Local: %s",Ntp_time::esp_uptime, unix_time, strftimeBuffer);
-    return;
-}
+//     localtime_r(&unix_time, &tmCurrentTime);
+//     strftime(strftimeBuffer, sizeof(strftimeBuffer), "%c", &tmCurrentTime);
+//     ESP_LOGI("TIME_RTC", "Uptime: %lld, Unix: %lld, Local: %s",Ntp_time::esp_uptime, unix_time, strftimeBuffer);
+//     return;
+// }
 
 void time_sync_notification_cb(struct timeval *tv)
 {
+    /* TODO: this is probably safe to do after an async callback, but depends on sdk, would be nice to check if reading RTC is threadsafe. */
+    time_t new_rtc_update_time;
+    esp_err_t rtc_valid = Ntp_time::get_system_time_unix(new_rtc_update_time);
 
-    auto [new_rtc_update_time, time_reliability, mcu_time_tm] = Ntp_time::evaluate_mcu_rtc();
-    (void)mcu_time_tm;
-
-    if(Ntp_time::rtc_time_sts_t::OK == time_reliability)
+    if(ESP_OK == rtc_valid)
     {
         Ntp_time::rtc_last_updated_at_unix = new_rtc_update_time;
         ESP_LOGI(Ntp_time::log_label_time, "EVENT: TIME SYNC: OK");

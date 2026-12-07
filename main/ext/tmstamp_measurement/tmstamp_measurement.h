@@ -298,11 +298,14 @@ class Timestamped_measurement_storage{
         }
 
         /* NOTE: std::expected?? */
-        static std::tuple<esp_err_t, uint16_t> get_time_offset(){
+        static std::tuple<esp_err_t, uint16_t> get_time_offset()
+        {
 
-            auto [mcu_time_unix, time_reliability, now_tm] = Ntp_time::evaluate_mcu_rtc(true);
+            time_t mcu_time_unix;
+            esp_err_t rtc_time_usable = Ntp_time::get_system_time_unix(mcu_time_unix);
 
-            if((time_reliability != Ntp_time::rtc_time_sts_t::OK) && (time_reliability != Ntp_time::rtc_time_sts_t::Not_synced_usable)){
+            if(ESP_OK != rtc_time_usable)
+            {
                 return {ESP_FAIL, 0xFFFF};
             }
 
@@ -471,7 +474,8 @@ class Timestamped_measurement_storage{
     
         inline void print_measurements(void) {
 
-            auto [mcu_time_unix, time_reliability, now_tm] = Ntp_time::evaluate_mcu_rtc(true);
+            time_t mcu_time_unix;
+            (void)Ntp_time::get_system_time_unix(mcu_time_unix, true);
 
             std::sort(std::begin(tm_measurement_list), std::end(tm_measurement_list),[](const Timestamped_measurement& meas1, const Timestamped_measurement& meas2) {
 

@@ -10,23 +10,49 @@
     (uint16_t)(((T) % 3600) / 60),                                     /* minutes */ \
     (uint16_t)((T) % 60)                                               /* seconds */
 
-typedef struct mcu_sys_info_t {
-    uint32_t    reset_id;
-    uint32_t    device_sol;
-    uint32_t    heap_watermark;
-    uint32_t    heap_internal;
+#define JSON_STR(...) #__VA_ARGS__
 
+template <std::size_t N>
+struct minified_json_t {
+    char data[N]{};
+    std::size_t len = 0;
+
+    constexpr minified_json_t(const char (&src)[N]) {
+        bool in_quotes = false;
+        for (std::size_t i = 0; i < N - 1; ++i) {
+            char c = src[i];
+            if (c == '"' && (i == 0 || src[i - 1] != '\\')) {
+                in_quotes = !in_quotes;
+            }
+            // Keep all characters inside quotes; strip whitespace outside quotes
+            if (in_quotes || (c != ' ' && c != '\n' && c != '\r' && c != '\t')) {
+                data[len++] = c;
+            }
+        }
+        data[len] = '\0';
+    }
+};
+
+typedef struct mcu_sys_info_t {
+
+    esp_reset_reason_t          reset_reson;
+    esp_sleep_wakeup_cause_t    wake_reason;
     char*       poweron_token;
     uint32_t    wake_token;
-
+    uint32_t    device_sol;
     float       core_temperature;
-    char        mac_addr[18];
+    float       hours_since_rst;
 
-    float hours_since_rst;
+    uint32_t    reset_id;
+    uint32_t    heap_watermark;
+    uint32_t    heap_internal;
+    char        mac_addr[18];
 }mcu_sys_info_t;
 
 namespace SYS_UTILS
 {
+
+RTC_FAST_ATTR time_t last_report_systime_unix = time(0);
 
 /* "20261110T000000Z" */
 RTC_FAST_ATTR char poweron_token[32] = "#";
@@ -57,33 +83,54 @@ auto get_reset_and_wait_id = [](bool& newly_woken, bool& poweron_token_valid_tm,
     }
 
     if(false == poweron_token_valid_tm){
+
         /* Change poweron token to earliest available time */
-        auto [mcu_time_unix, time_reliability, now_tm] = Ntp_time::evaluate_mcu_rtc(true);
+        time_t mcu_systime_unix; 
+        esp_err_t res = Ntp_time::get_system_time_unix(mcu_systime_unix);
 
-        if((Ntp_time::rtc_time_sts_t::Error != time_reliability) && (Ntp_time::rtc_time_sts_t::Not_synced_not_usable != time_reliability))
-        {
-            time_t now = mktime(&now_tm);
-            if (now != (time_t)-1) {
-                time_t uptime_sec = (time_t)(esp_timer_get_time() / 1000000ULL);
-                time_t poweron = now - uptime_sec;
+       if(ESP_OK == res)
+       {
+            time_t poweron = mcu_systime_unix - esp_timer_get_sec();
 
-                struct tm poweron_tm;
-                localtime_r(&poweron, &poweron_tm);
+            struct tm poweron_tm;
+            localtime_r(&poweron, &poweron_tm);
 
-                snprintf(poweron_token, 32, "%02d-%02d-%02dT%02d:%02d:%02d",
-                    (uint8_t)(poweron_tm.tm_year % 100),(uint8_t)(poweron_tm.tm_mon + 1),
-                    (uint8_t)poweron_tm.tm_mday, (uint8_t)poweron_tm.tm_hour,
-                    (uint8_t)poweron_tm.tm_min, (uint8_t)poweron_tm.tm_sec);
+            snprintf(poweron_token, 32, "%02d-%02d-%02dT%02d:%02d:%02d",
+                (uint8_t)(poweron_tm.tm_year % 100),(uint8_t)(poweron_tm.tm_mon + 1),
+                (uint8_t)poweron_tm.tm_mday, (uint8_t)poweron_tm.tm_hour,
+                (uint8_t)poweron_tm.tm_min, (uint8_t)poweron_tm.tm_sec);
 
-                poweron_token_valid_tm = true;
-            }
-        }
+            poweron_token_valid_tm = true;
+       }
     }
 
     return ESP_OK;
 };
 
-const char* wakeup_cause_to_cstring(esp_sleep_wakeup_cause_t cause) {
+const char* wakeup_cause_to_cstring(esp_sleep_wakeup_cause_t cause, bool tp = false) {
+    if(true == tp)
+    {
+        switch (cause) {
+            case ESP_SLEEP_WAKEUP_ALL:              return "ALL";
+            case ESP_SLEEP_WAKEUP_EXT0:             return "CIO";
+            case ESP_SLEEP_WAKEUP_EXT1:             return "CNT";
+            case ESP_SLEEP_WAKEUP_TIMER:            return "TMR";         
+            case ESP_SLEEP_WAKEUP_TOUCHPAD:         return "PAD";   
+            case ESP_SLEEP_WAKEUP_ULP:              return "ULP";         
+            case ESP_SLEEP_WAKEUP_GPIO:             return "GPI";     
+            case ESP_SLEEP_WAKEUP_UART:             return "UR0";   
+            case ESP_SLEEP_WAKEUP_UART1:            return "UR1";
+            case ESP_SLEEP_WAKEUP_UART2:            return "UR2";
+            case ESP_SLEEP_WAKEUP_WIFI:             return "WFI";
+            case ESP_SLEEP_WAKEUP_COCPU:            return "CPI";
+            case ESP_SLEEP_WAKEUP_COCPU_TRAP_TRIG:  return "CPC";
+            case ESP_SLEEP_WAKEUP_BT:               return "BLT";
+            case ESP_SLEEP_WAKEUP_VAD:              return "VAD";
+            case ESP_SLEEP_WAKEUP_VBAT_UNDER_VOLT:  return "BAT";
+            case ESP_SLEEP_WAKEUP_UNDEFINED:        return "UND";
+            default:                                return "UND";
+        };
+    }
     switch (cause) {
         case ESP_SLEEP_WAKEUP_ALL:              return "RTC_ALL";
         case ESP_SLEEP_WAKEUP_EXT0:             return "RTC_IO";
@@ -106,7 +153,29 @@ const char* wakeup_cause_to_cstring(esp_sleep_wakeup_cause_t cause) {
     };
 }
 
-const char* reset_reason_to_cstring(esp_reset_reason_t cause) {
+const char* reset_reason_to_cstring(esp_reset_reason_t cause, bool tp = false) {
+    if(true == tp)
+    {
+        switch (cause) {
+            case ESP_RST_UNKNOWN:                   return "UND";
+            case ESP_RST_POWERON:                   return "PON";
+            case ESP_RST_EXT:                       return "ENC";
+            case ESP_RST_SW:                        return "RST";
+            case ESP_RST_PANIC:                     return "PNK";
+            case ESP_RST_INT_WDT:                   return "IWD";
+            case ESP_RST_TASK_WDT:                  return "TWD";
+            case ESP_RST_WDT:                       return "UWD";
+            case ESP_RST_DEEPSLEEP:                 return "SLP";
+            case ESP_RST_BROWNOUT:                  return "BOU";
+            case ESP_RST_SDIO:                      return "SDI";
+            case ESP_RST_USB:                       return "USB";
+            case ESP_RST_JTAG:                      return "JTG";
+            case ESP_RST_EFUSE:                     return "FUS";
+            case ESP_RST_PWR_GLITCH:                return "PGC";
+            case ESP_RST_CPU_LOCKUP:                return "LCK";
+            default:                                return "UND";
+        };
+    }
     switch (cause) {
         case ESP_RST_UNKNOWN:                   return "UNKNOWN";
         case ESP_RST_POWERON:                   return "POWER_ON";
@@ -127,6 +196,7 @@ const char* reset_reason_to_cstring(esp_reset_reason_t cause) {
         default:                                return "UNKNOWN";
     };
 }
+
 
 temperature_sensor_handle_t mcu_tempsens_handle = NULL;
 temperature_sensor_config_t temp_sensor_config = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
@@ -307,7 +377,9 @@ esp_err_t get_mcu_sys_info(mcu_sys_info_t* sys_info){
     get_mcu_core_temperature(&(sys_info->core_temperature));
     sys_info->heap_internal = esp_get_free_internal_heap_size();
     sys_info->heap_watermark = esp_get_minimum_free_heap_size();
-    sys_info->device_sol = Ntp_time::get_sol();
+    sys_info->reset_reson = esp_reset_reason();
+    sys_info->wake_reason = esp_sleep_get_wakeup_cause();
+    sys_info->device_sol = 0/*Ntp_time::get_sol()*/;
 
     if(ESP_OK == get_reset_and_wait_id(newly_woken, poweron_token_valid_tm, poweron_token, wake_token))
     {
@@ -329,5 +401,41 @@ esp_err_t get_mcu_sys_info(mcu_sys_info_t* sys_info){
 
     return ESP_OK;
 }
+
+esp_err_t get_service_data_sys_info(char (*text_buffer) [2048], const mcu_sys_info_t& sys_info){
+
+        if (text_buffer == nullptr)
+        {
+            return ESP_ERR_INVALID_ARG;
+        }
+        
+        #define JSON_STR(...) #__VA_ARGS__
+        constexpr minified_json_t sys_info_template(JSON_STR(
+            "rst": "%s",
+            "rwk": "%s",
+            "pon": "%s",
+            "wkc": %ld,
+            "sol": %ld,
+            "core_temp": %0.2f,
+            "up_hours":  %0.2f
+        ));
+
+        int16_t res = snprintf((*text_buffer), 2048, sys_info_template.data, 
+            reset_reason_to_cstring(sys_info.reset_reson),
+            wakeup_cause_to_cstring(sys_info.wake_reason),
+            sys_info.poweron_token,
+            sys_info.wake_token,
+            sys_info.device_sol,
+            sys_info.core_temperature,
+            (sys_info.hours_since_rst * 3600)
+        );
+
+        if ((res < 0) || (res >= 2048))
+        {
+            return ESP_FAIL;
+        }
+
+        return ESP_OK;
+    }
 
 }; /* namespace: SYS_UTILS */

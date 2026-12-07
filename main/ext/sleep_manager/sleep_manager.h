@@ -5,8 +5,8 @@
 #include <esp_err.h>
 #include <esp_sleep.h>
 
-RTC_FAST_ATTR uint64_t nv_mcu_sleep_sec;
-RTC_FAST_ATTR uint64_t nv_mcu_awake_sec;
+RTC_FAST_ATTR time_t nv_mcu_sleep_sec;
+RTC_FAST_ATTR time_t nv_mcu_awake_sec;
 RTC_FAST_ATTR time_t nv_last_deep_sleep_entered_exited_at_unix;
 
 class Sleep_manager{
@@ -31,20 +31,20 @@ class Sleep_manager{
 
     // TODO: esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL)
 
-    esp_err_t schedule_rtc_wakeup(uint64_t time_until_wake_ms){
+    esp_err_t schedule_rtc_wakeup(const time_t& time_until_wake_ms){
         scheduled_time_until_wake_ms = time_until_wake_ms;
         return esp_sleep_enable_timer_wakeup(time_until_wake_ms * 1000);
     }
 
    inline esp_err_t execute_wake_stub(){
 
-        auto [mcu_time_now_unix, time_reliability, mcu_time_tm] = Ntp_time::evaluate_mcu_rtc();
-        (void)mcu_time_tm;
+        time_t mcu_time_now_unix;
+        esp_err_t res = Ntp_time::get_system_time_unix(mcu_time_now_unix);
 
-        if((Ntp_time::rtc_time_sts_t::Not_synced_usable == time_reliability) || (Ntp_time::rtc_time_sts_t::OK == time_reliability)){
-
+        if(ESP_OK == res)
+        {
             if(0 != nv_last_deep_sleep_entered_exited_at_unix){
-                ESP_LOGW("NIGHTMAN", "woke up after: %lld seconds of deep sleep, setting current time as wake time", (mcu_time_now_unix - nv_last_deep_sleep_entered_exited_at_unix));
+                ESP_LOGW(nightman_tag, "woke up after: %lld seconds of deep sleep, setting current time as wake time", (mcu_time_now_unix - nv_last_deep_sleep_entered_exited_at_unix));
             
                 nv_mcu_sleep_sec += (mcu_time_now_unix - nv_last_deep_sleep_entered_exited_at_unix);
                 nv_last_deep_sleep_entered_exited_at_unix = mcu_time_now_unix;
@@ -52,21 +52,20 @@ class Sleep_manager{
             }
             else{
 
-                ESP_LOGW("NIGHTMAN", "woke up after: [unknown] seconds of deep sleep, setting current time as wake time");
+                ESP_LOGW(nightman_tag, "woke up after: [unknown] seconds of deep sleep, setting current time as wake time");
                 nv_last_deep_sleep_entered_exited_at_unix = mcu_time_now_unix;
 
                 return ESP_FAIL;
             }
-            
         }
-        else{
+        else
+        {
             //ESP_LOGW("NIGHTMAN", "woke up after [unknown] seconds of deep sleep");
             nv_last_deep_sleep_entered_exited_at_unix = 0;
 
             return ESP_FAIL;
         }
 
-        
         return ESP_OK;
     }
 
@@ -82,70 +81,58 @@ class Sleep_manager{
 
     void update_awake_time(){
 
-        auto [mcu_time_now_unix, time_reliability, mcu_time_tm] = Ntp_time::evaluate_mcu_rtc();
-        (void)mcu_time_tm;
-        
+
+        time_t systime_unix;
+        esp_err_t systime_validity = Ntp_time::get_system_time_unix(systime_unix);
+
         if(0 != nv_last_deep_sleep_entered_exited_at_unix){
-            ESP_LOGW("NIGHTMAN", "MCU was awake for: %lld seconds. Uptime logged.", (mcu_time_now_unix - nv_last_deep_sleep_entered_exited_at_unix));
+            ESP_LOGW(nightman_tag, "MCU was awake for: %lld seconds. Uptime logged.", (systime_unix - nv_last_deep_sleep_entered_exited_at_unix));
             nv_mcu_awake_sec = (esp_timer_get_time()/1000000);/*mcu_time_now_unix - nv_last_deep_sleep_entered_exited_at_unix;*/
         }
-        else if(Ntp_time::rtc_time_sts_t::OK == time_reliability){
+        else if(ESP_OK == systime_validity){
             /* when there was no valid NTP time at last wake stup (after reset or poweron), deep sleep exited was set as 0. Now check if we have valid NTP time, and set last deep sleep exited retroactively */
-            nv_last_deep_sleep_entered_exited_at_unix = (mcu_time_now_unix - (esp_timer_get_time()/1000000));
+            nv_last_deep_sleep_entered_exited_at_unix = (systime_unix - (esp_timer_get_time()/1000000));
         }
     }
 
     void enter_deep_sleep(void) { 
 
-        /* TODO: Disconnect wifi AND wait for it to disconnect.*/
-        wlan_interface.set_wlan_state(NETWORK::Wlan::wlan_state_t::STA_REQUEST_DISCONNECT);
+        /* Disconnect wifi AND wait for it to disconnect.*/
+        wlan_interface.control_request(NETWORK::Wlan::wlan_control_t::DISABLE, true, 20000);
         
         /* TODO: check wakeup sources are enabled correctly*/
         /* TODO: check that sleep is scheduled for longer time than minimum */
-        auto [mcu_time_now_unix, time_reliability, mcu_time_tm] = Ntp_time::evaluate_mcu_rtc();
-        (void)mcu_time_tm;
 
-        
+        time_t systime_unix;
+        esp_err_t systime_validity = Ntp_time::get_system_time_unix(systime_unix);
 
-        ESP_LOGW("NIGHTMAN", "**** **** **** **** **** **** **** ****");
-        ESP_LOGW("NIGHTMAN", "ESP IS READY TO ENTER DEEP SLEEP WITH THE FOLLOWING CONFIG:");
+        ESP_LOGI(nightman_tag, "**** **** **** **** **** **** **** ****");
+        ESP_LOGI(nightman_tag, "PREPARING FOR DEEP SLEEP:");
+
         if(scheduled_time_until_wake_ms != 0){
-            ESP_LOGW("NIGHTMAN", "TIMER WAKE: [ enabled ] : timer is preloded to trigger after: %lldms", scheduled_time_until_wake_ms);
+            ESP_LOGI(nightman_tag, "\tTIMER WAKE: [ enabled ] : timer is preloded to trigger after: %lldms", scheduled_time_until_wake_ms);
         }
         else{
-             ESP_LOGW("NIGHTMAN", "TIMER WAKE: [ disabled ]");
+             ESP_LOGI(nightman_tag, "\tTIMER WAKE: [ disabled ]");
         }
 
         //esp_sleep_enable_uart_wakeup(/*UART_NUM_0*/ 0u);
         //esp_deep_sleep_enable_gpio_wakeup(GPIO_NUM_20, ESP_GPIO_WAKEUP_GPIO_HIGH);
 
-        if ((Ntp_time::rtc_time_sts_t::Not_synced_usable == time_reliability) || (Ntp_time::rtc_time_sts_t::OK == time_reliability))
+        if (ESP_OK == systime_validity)
         {
-            // if(0 != nv_last_deep_sleep_entered_exited_at_unix)
-            // {
-
-                nv_last_deep_sleep_entered_exited_at_unix = mcu_time_now_unix;
-            // }
-            // else
-            // {
-            //     ESP_LOGW("NIGHTMAN", "MCU was awake for: [unknown] seconds, now setting unix deep sleep started at to current time.");
-            //     nv_last_deep_sleep_entered_exited_at_unix = mcu_time_now_unix;
-            //     nv_mcu_awake_sec += (esp_timer_get_time()/1000000);
-            // }     
+            nv_last_deep_sleep_entered_exited_at_unix = systime_unix; 
         }
         else
         {
-            ESP_LOGW("NIGHTMAN", "could't get valid time before deep sleep start!");
+            ESP_LOGW(nightman_tag, "could't get valid time before deep sleep start!");
             nv_last_deep_sleep_entered_exited_at_unix = 0;
         }
+        nv_mcu_awake_sec += esp_timer_get_sec();
 
-        ESP_LOGW("NIGHTMAN", "MCU was awake for: [RTC: %lld, ESP_timer: %lld] seconds, now setting unix deep sleep started at to current time.", (mcu_time_now_unix - nv_last_deep_sleep_entered_exited_at_unix), (uint64_t)(esp_timer_get_time()/1000000));
-        nv_mcu_awake_sec += (esp_timer_get_time()/1000000);/*(mcu_time_now_unix - nv_last_deep_sleep_entered_exited_at_unix);*/
-        
-        ESP_LOGW("NIGHTMAN", "**** **** **** **** **** **** **** ****");
-        ESP_LOGW("NIGHTMAN", "ESP IS ENTERING DEEP SLEEP NOW");
-        ESP_LOGW("NIGHTMAN", "**** **** **** **** **** **** **** ****");
-        ESP_LOGW("NIGHTMAN", "Device will reconnect on next wake...");
+        ESP_LOGI(nightman_tag, "MCU was awake for: [RTC: %lld, ESP_timer: %lld] seconds, now setting unix deep sleep started at to current time.", (systime_unix - nv_last_deep_sleep_entered_exited_at_unix), (time_t)esp_timer_get_sec());
+        ESP_LOGI(nightman_tag, "Device will reconnect on next wake...");
+        ESP_LOGI(nightman_tag, "%s**** ESP IS ENTERING DEEP SLEEP NOW ****", COLOR_YELLOW);
 
         return esp_deep_sleep_start(); 
     }

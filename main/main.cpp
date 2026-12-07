@@ -16,6 +16,8 @@ bmx280_sensor bmx280;
 Timestamped_measurement_storage measurement_storage;
 
 static adc_oneshot_unit_handle_t adc2_handle;
+char service_data_buff[2048];
+char websoc_data_buffer[2048];
 
 typedef struct mcu_long_term_stat_t{
 
@@ -32,6 +34,18 @@ typedef struct mcu_long_term_stat_t{
 
 extern "C" void app_main(void)
 {
+    esp_log_level_set("wifi", ESP_LOG_WARN);
+    esp_log_level_set("esp_netif_handlers", ESP_LOG_WARN);
+    esp_log_level_set("phy_init", ESP_LOG_WARN);
+    esp_log_level_set("wifi_init", ESP_LOG_WARN);
+    esp_log_level_set("pp", ESP_LOG_WARN);
+    esp_log_level_set("net80211", ESP_LOG_WARN);
+    esp_log_level_set("websocket_client", ESP_LOG_WARN);
+    esp_log_level_set("websocket_client", ESP_LOG_DEBUG);
+    esp_log_level_set("transport_ws", ESP_LOG_DEBUG);
+    esp_log_level_set("trans_tcp", ESP_LOG_DEBUG);
+    
+
     /*ESP_LOGI("MAIN","APPLICATION CODE STARTED.");*/
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -80,11 +94,12 @@ esp_err_t Main::init(void){
     vTaskDelay(1000/ portTICK_PERIOD_MS);
 
     esp_err_t wake_tm_sts = night_man.execute_wake_stub();
-    auto [mcu_time_unix, time_reliability, mcu_time_tm] = ntpTime.evaluate_mcu_rtc();
+    time_t systime = time(0);
+    esp_err_t systime_validity = Ntp_time::get_system_time_unix(systime);
 
     (void)SYS_UTILS::log_welcome_message();
     (void)SYS_UTILS::log_mcu_info_message();
-    (void)SYS_UTILS::log_wake_time(wake_tm_sts, (mcu_time_unix - nv_last_deep_sleep_entered_exited_at_unix));
+    (void)SYS_UTILS::log_wake_time(wake_tm_sts, (systime - nv_last_deep_sleep_entered_exited_at_unix));
 
     esp_err_t nvs_open_res = nvs_open("storage", NVS_READWRITE, &(Nvs_Manager::nvs_handle));
     esp_err_t ucfg_critical_presence = load_user_config();
@@ -108,8 +123,6 @@ esp_err_t Main::init(void){
     ESP_LOGW(sys_up_tag, "\t>RECORD UP TIME: %0.4d-%0.2d-%0.2d %0.2d:%0.2d:%0.2d",SEC_TO_TIMESTAMP_PRINT(reboot_statistics.record_up_time));
     ESP_LOGW(sys_up_tag, "\t>REBOOT ID: %lld",reboot_statistics.reboot_id);
 
-    
-  
     /* shutdown handler will run before every SWRESET*/
     esp_register_shutdown_handler(at_shutdown);
     
@@ -156,7 +169,9 @@ esp_err_t Main::init(void){
 
     gpio_config(&io_conf);
     
-
+    /* Initialize before Network manager gets started */
+    constexpr uint32_t sntp_sync_seconds{30*60*1000};
+    ntpTime.sntp_init("pool.ntp.org", 10000, sntp_sync_seconds);
     /* Init Network manager task */
     xTaskCreatePinnedToCore( NETWORK::task_wlan_manager, "manage_network", 5000, (void*)1, 7, NULL, 0);
 
@@ -253,8 +268,7 @@ esp_err_t Main::init(void){
     i2c_num0_init_result = init_i2c(GPIO_NUM_8, GPIO_NUM_9, false);
 
     vTaskDelay(5000/portTICK_PERIOD_MS);
-    constexpr uint32_t sntp_sync_seconds{30*60*1000};
-    ntpTime.sntp_init("pool.ntp.org", 10000, sntp_sync_seconds);
+    
     
 
     if(ESP_OK == i2c_num0_init_result)
@@ -294,7 +308,7 @@ esp_err_t Main::init(void){
     //     hall_angle_sensor.init();
     // }
 
-    measurement_storage.insert_measurement(Timestamped_measurement(Measurement_type::MCU_SOL, (uint32_t)Ntp_time::get_sol()));
+    //measurement_storage.insert_measurement(Timestamped_measurement(Measurement_type::MCU_SOL, (uint32_t)Ntp_time::get_sol()));
     // measurement_storage.insert_measurement(Timestamped_measurement(Measurement_type::MCU_TEMP, mcu_info.chip_internal_temp_degc));
 
 
@@ -311,16 +325,6 @@ esp_err_t Main::init(void){
 
     ESP_ERROR_CHECK(adc_oneshot_config_channel(adc2_handle,ADC_CHANNEL_0,&config));
 
-    mcu_sys_info_t sys_info;
-    SYS_UTILS::get_mcu_sys_info(&sys_info);
-    ESP_LOGW("SYS_INFO", "MAC: %s", sys_info.mac_addr);
-    ESP_LOGW("SYS_INFO", "CORE_TEMP: %0.2f", sys_info.core_temperature);
-    ESP_LOGW("SYS_INFO", "HEAP: %ld of %ld", sys_info.heap_watermark, sys_info.heap_internal);
-    ESP_LOGW("SYS_INFO", "SOL: %ld", sys_info.device_sol );
-    ESP_LOGW("SYS_INFO", "AWAKE_TIME: %0.2f", sys_info.hours_since_rst * 3600);
-    ESP_LOGW("SYS_INFO", "POWERON/WAKE TOKENS: %s : %ld", sys_info.poweron_token, sys_info.wake_token);
-
-
     return (esp_err_t)ESP_OK;
 }
 
@@ -329,26 +333,23 @@ bool rdy_to_report = false;
 
 void Main::loop(void){
 
-    auto [mcu_time_unix, time_reliability, now_tm] = Ntp_time::evaluate_mcu_rtc(true);
-    // time_t now_sys_uptime_secs = (esp_timer_get_time()/1000);
+    auto enter_deep_sleep_w_scheduled_tmr_wake = [](time_t timer_wakup_ms){
 
-    mcu_sys_info_t sys_info;
-    SYS_UTILS::get_mcu_sys_info(&sys_info);
-    ESP_LOGW("SYS_INFO", "MAC: %s", sys_info.mac_addr);
-    ESP_LOGW("SYS_INFO", "CORE_TEMP: %0.2f", sys_info.core_temperature);
-    ESP_LOGW("SYS_INFO", "HEAP: %ld of %ld", sys_info.heap_watermark, sys_info.heap_internal);
-    ESP_LOGW("SYS_INFO", "SOL: %ld", sys_info.device_sol );
-    ESP_LOGW("SYS_INFO", "AWAKE_TIME: %0.2f", sys_info.hours_since_rst * 3600);
-    ESP_LOGW("SYS_INFO", "POWERON/WAKE TOKENS: %s : %ld", sys_info.poweron_token, sys_info.wake_token);
+        night_man.update_awake_time();
+        night_man.schedule_rtc_wakeup(timer_wakup_ms);
+        night_man.enter_deep_sleep();
+        /* This line is never reached. */
+    };
 
+    time_t systime = time(0);
+    esp_err_t systime_validity = Ntp_time::get_system_time_unix(systime);
+    
     //measurement_storage.print_measurements();
-
     //mcu_info.update_mcu_telemetry();
     //measurement_storage.insert_measurement(Timestamped_measurement(Measurement_type::MCU_TEMP, mcu_info.chip_internal_temp_degc));
     //measurement_storage.mark_measurements_to_be_sent(0, 10, 10);
     //measurement_storage.get_servicedata_from_marked_measurements();
 
-    /*mcu_info.set_bat_voltage(continous_adc_manager.read_dc_voltage_on_channel(GPIO_NUM_1));*/
     float bat_voltage = continous_adc_manager.read_dc_voltage_on_channel(GPIO_NUM_0);
     ESP_LOGI(COLOR_PINK"BAT:"COLOR_WHITE, "DC voltage: %0.2f", bat_voltage);
     float voltage_in = continous_adc_manager.read_dc_voltage_on_channel(GPIO_NUM_1);
@@ -365,53 +366,78 @@ void Main::loop(void){
     ESP_LOGI(COLOR_PINK"TEMP:"COLOR_WHITE, "Temp on NTC: %0.2f", raw_reading);
 
     bmx280.read();
-    vTaskDelay(1000/portTICK_PERIOD_MS);
 
-    night_man.update_awake_time();
-    night_man.schedule_rtc_wakeup(10 * 1000);
-    //night_man.enter_deep_sleep();
+    /* Connect to wlan, either for report sending, or because NTP time needs update. */
+    auto [wlan_connect, wlan_connect_time]  = wlan_interface.control_request(NETWORK::Wlan::wlan_control_t::STA_ENABLE, true, 20000);
+    vTaskDelay(4000/portTICK_PERIOD_MS);    /* Load bearing delay */ /* NTP time sync seems to brake weboscket */
+    ha_websoc.init();
 
-    return;
- /*  if(ESP_OK == i2c_num0_init_result)
+
+    if(ESP_OK != wlan_connect)
     {
-        
-        onboard_bmx280.read();
-        
-    
-        #ifdef WINDSENS_EN
-        hall_angle_sensor.read_wind_angle();
-        //ESP_LOGI("rpmHall"," high/low [%lld:%lld] %0.2f, lowhigh ratio: %0.2f", raw_pulse_high_us/1000, raw_pulse_low_us/1000, 1000000.0/((raw_pulse_high_us) + (raw_pulse_low_us)), (1.0 * raw_pulse_low_us)/(1.0 * raw_pulse_high_us));
-        wind_hall.dbgPrint();
-        rain_hall.dbgPrint();
-        #endif
-        ccs811_sensor.read_measurement(onboard_bmx280.temperature, onboard_bmx280.humidity);
-    }*/
+        if(ESP_ERR_TIMEOUT == wlan_connect)
+        {
+            ESP_LOGW("SYS_INFO", "Trouble connecting to wifi AP, timout after %ld", wlan_connect_time);
+        }
+        else
+        {
+            /* TODO: Some other error, consider soft reset?? */
+        }
 
-    /*int32_t raw_scale = hive_scale.read_raw();*/
-    #ifdef SCALE_EN
-    DS18B20::read_all_sensors();
-    ESP_LOGI(DS18B20::log_label_ds18b20, "pcb temp:%0.2f°C Scale temp:%0.2f°C", DS18B20::get_last_measurement(ds18temp_addr_pcb), DS18B20::get_last_measurement(ds18temp_addr_scale));
-    #endif
-
-    #ifdef SCALE_EN
-    ESP_LOGE("scale", "processed value: %0.2f", hive_scale.read(30));
-    #endif
-
-    
-
-    time_t last_full_minute_unix = (mcu_time_unix - (time_t)now_tm.tm_sec);
-    rdy_to_report |= ((ESP_OK == Homeassistant_websocket::sensor_report_period_rdy(last_full_minute_unix, last_report_send_period, 60)) ? true : false);
+        enter_deep_sleep_w_scheduled_tmr_wake(60000);
+    }
 
 
-
-    TaskHandle_t myTaskHandle = xTaskGetCurrentTaskHandle();
-    ESP_LOGE("STACK SIZE", "stack %ld", (uint32_t)uxTaskGetStackHighWaterMark(myTaskHandle));
-
-
-
-    if ((Ntp_time::rtc_time_sts_t::Not_synced_usable == time_reliability) || (Ntp_time::rtc_time_sts_t::OK == time_reliability))
+    // if (ESP_OK == systime_validity)
+    // {
+        /* Ready to send over data */
+    auto send_sys_info = []() -> esp_err_t
     {
-        Ntp_time::get_sol();
+        mcu_sys_info_t sys_info;
+        (void)SYS_UTILS::get_mcu_sys_info(&sys_info);
+
+        esp_err_t res = SYS_UTILS::get_service_data_sys_info(&service_data_buff, sys_info);
+        if(ESP_OK != res){
+            return res;
+        }
+    
+        snprintf(websoc_data_buffer, sizeof(websoc_data_buffer), ha_websoc.ha_websoc_header_template, service_data_buff);
+        esp_err_t report_sent = ha_websoc.send_text(websoc_data_buffer, HA_GENERIC_POSITIVE_RESP_KEY, HA_GENERIC_NEGATIVE_RESP_KEY, 10000);
+        /*ESP_LOGW("SYS_INFO", "service data: %s", service_data_buff);*/
+
+        return report_sent;
+    };
+
+    auto send_bmx0_info = []() -> esp_err_t
+    {
+
+        esp_err_t res = bmx280.get_service_data(&service_data_buff);
+        if(ESP_OK != res){
+            return res;
+        }
+    
+        snprintf(websoc_data_buffer, sizeof(websoc_data_buffer), ha_websoc.ha_websoc_header_template, service_data_buff);
+        esp_err_t report_sent = ha_websoc.send_text(websoc_data_buffer, HA_GENERIC_POSITIVE_RESP_KEY, HA_GENERIC_NEGATIVE_RESP_KEY, 10000);
+        ESP_LOGW("SYS_INFO", "service data: %s", service_data_buff);
+
+        return report_sent;
+    };
+        
+    vTaskDelay(4000/portTICK_PERIOD_MS);    /* Load bearing delay */ /* NTP time sync seems to brake weboscket */
+    esp_err_t connect_res = ha_websoc.connectAndAuthSocket(3, 12000);
+    if(connect_res != ESP_OK){
+        ESP_LOGE("websoc", "Operation failed: %s (0x%x)", esp_err_to_name(connect_res), connect_res);
+    }
+    else
+    {
+        send_sys_info();
+        send_bmx0_info();
+
+        ha_websoc.disconnect();
+    }
+    
+
+        /*Ntp_time::get_sol();*/
         /* if time is not ok, postpone send until there is valid time to use */
         // if (true == rdy_to_report)
         // {
@@ -556,7 +582,7 @@ void Main::loop(void){
                 
         //     }
         // }
-    }
+    //}
     //@TODO: add this back in, but with new methods for generating report
     // else
     // {
@@ -599,18 +625,9 @@ void Main::loop(void){
 
     /*ccs811_read_sensor(&ccs811_mox_sensor);*/
 
-    
-
-    night_man.update_awake_time();
-
-    // wlan_interface.get_service_data(mqtt_service_data_buffer, 2048);
-    // ESP_LOGI("service_data", "%s", mqtt_service_data_buffer);
-
-    //esp_backtrace_print(32);
-    /*log_backtrace_to_rtcmem();*/
-
-    vTaskDelay(2000 / portTICK_PERIOD_MS);
     fflush(stdout);
+    enter_deep_sleep_w_scheduled_tmr_wake(4*60000);
+    /*vTaskDelay(5000/portTICK_PERIOD_MS);*/
 
     return;
 }

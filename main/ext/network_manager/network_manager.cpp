@@ -7,9 +7,8 @@ NETWORK::Wlan wlan_interface;
 
 namespace NETWORK
 {
-    Wlan::wlan_state_t Wlan::wlan_state{Wlan::wlan_state_t::NOT_INITIALIZED};
     Wlan::wlan_manager_stats_t Wlan::statistics;
-    std::array<Wlan::wlan_scan_devices_t, (Wlan::maximum_number_of_APs + Wlan::maimum_number_of_STAs) > Wlan::wlan_device_list;
+    /*std::array<Wlan::wlan_scan_devices_t, (Wlan::maximum_number_of_APs + Wlan::maimum_number_of_STAs) > Wlan::wlan_device_list;*/
     
     bool Wlan::wifi_ext_task_inhibit_flag = true;
     uint8_t Wlan::associated_ap_index = 1;
@@ -20,7 +19,7 @@ namespace NETWORK
     wifi_config_t Wlan::_wifiConfig{};
 
 /* FROM: https://github.com/espressif/esp-idf/blob/master/examples/wifi/getting_started/station/main/station_example_main.c */
-/* FROM: https://www.youtube.com/watch?v=3dM6LiAriEg */ 
+/* FROM: https://www.youtube.cnumof_wlan_access_point_namesom/watch?v=3dM6LiAriEg */ 
 esp_err_t Wlan::init(void){
 
     esp_err_t retStatus = ESP_OK;
@@ -40,10 +39,10 @@ esp_err_t Wlan::init(void){
             retStatus = esp_event_handler_instance_register(IP_EVENT,   ESP_EVENT_ANY_ID, &network_event_handler, nullptr, nullptr);
         }
 
-        if(ESP_OK == retStatus)
+        if((ESP_OK == retStatus) && (nullptr == p_netif_sta))
         {
-            p_netif = esp_netif_create_default_wifi_sta();
-            retStatus = (nullptr == p_netif) ? (ESP_FAIL) : (ESP_OK);
+            p_netif_sta = esp_netif_create_default_wifi_sta();
+            retStatus = (nullptr == p_netif_sta) ? (ESP_FAIL) : (ESP_OK);
         }
 
         if(ESP_OK == retStatus)
@@ -96,7 +95,7 @@ esp_err_t Wlan::init(void){
     return retStatus;
 }
 
-esp_err_t Wlan::start_ap(){
+esp_err_t Wlan::start_ap(void){
     
     esp_err_t res = ESP_OK;
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
@@ -114,7 +113,7 @@ esp_err_t Wlan::start_ap(){
             .ssid = "espC3_magpie",
             .password = "123456789",
             .ssid_len = strlen("espC3_magpie"),
-            .channel = 3,
+            .channel = 6,
             .authmode = WIFI_AUTH_WPA2_PSK,
             .max_connection = 10,
             .pmf_cfg = {
@@ -182,7 +181,7 @@ void Wlan::network_event_handler(void *event_handler_arg, esp_event_base_t event
                 {
                 case IP_EVENT_STA_GOT_IP:
                 {
-                    wlan_interface.set_wlan_state(wlan_state_t::STA_CONNECTION_ESTABLISHED);
+                    wlan_interface.set_wlan_state(wlan_state_t::STA_CONNECTED_RDY);
                     Ntp_time::start_sntp(); /* TODO: is this really the best place to put this??*/
                     break;
                 }
@@ -207,6 +206,18 @@ void Wlan::network_event_handler(void *event_handler_arg, esp_event_base_t event
                 case WIFI_EVENT_STA_START:
                 {
                     wlan_interface.set_wlan_state(wlan_state_t::WAITING_EVENT_STA_CONNECT);
+                    break;
+                }
+
+                case WIFI_EVENT_STA_STOP:
+                {
+                    /* Very much overkill, but trying to use the proper way, also this will exit after a single try whatever happens */
+                    // uint16_t sta_stop_events = wlan_interface.sta_stop_event.load(std::memory_order_relaxed);
+
+                    // if(sta_stop_events <= 0xFFFE){
+                    //     wlan_interface.sta_stop_event.compare_exchange_weak(sta_stop_events, (sta_stop_events + 1), std::memory_order_acq_rel, std::memory_order_relaxed);
+                    // }
+                    wlan_interface.sta_stop_event++;
                     break;
                 }
 
@@ -237,6 +248,11 @@ void Wlan::network_event_handler(void *event_handler_arg, esp_event_base_t event
                     wifi_event_ap_stadisconnected_t* event = (wifi_event_ap_stadisconnected_t*) event_data;
                     ESP_LOGI(NETWORK::Wlan::network_async_tag, "station "MACSTR" leave, AID=%d, reason=%d", MAC2STR(event->mac), event->aid, event->reason);
                     break;
+                }
+
+                case WIFI_EVENT_SCAN_DONE:
+                {
+                    Wlan::scan_state.store(Wlan::scan_state_t::DONE);
                 }
 
                 default:
@@ -278,108 +294,6 @@ void Wlan::network_event_handler(void *event_handler_arg, esp_event_base_t event
     }
 }
 
-const char * wifi_sniffer_packet_type2str(wifi_promiscuous_pkt_type_t type)
-{
-  switch(type) {
-  case WIFI_PKT_MGMT: return "MGMT";
-  case WIFI_PKT_DATA: return "DATA";
-  default:  
-  case WIFI_PKT_MISC: return "MISC";
-  }
-}
-
-void Wlan::print_collected_device(){
-
-    for(uint8_t print_channel_group = 0; print_channel_group < 13; print_channel_group++){
-
-        ESP_LOGI("\x1b[34m", "CH: %2d ---- ---- ---- ---- ---- ----", print_channel_group);
-        for(uint8_t i=0; i < maximum_number_of_APs + maimum_number_of_STAs; i++){
-
-            if((true == wlan_device_list[i].isAP) && (print_channel_group == wlan_device_list[i].channel)){
-
-                wlan_device_list[i].print_ap();
-
-                for(uint8_t j =0; j < (maximum_number_of_APs + maimum_number_of_STAs); j++){
-                    if((wlan_device_list[j].associated_mac == wlan_device_list[i].device_mac) && (false == wlan_device_list[j].isAP)){
-                        
-                        wlan_device_list[j].print_assoc_sta();
-                    }
-                }
-            }
-        }
-
-        for(uint8_t i=0; i < (maximum_number_of_APs + maimum_number_of_STAs); i++){
-            if((false == wlan_device_list[i].isAP) && (0 != wlan_device_list[i].device_mac) && (print_channel_group == wlan_device_list[i].channel) && (wlan_device_list[i].device_mac != wlan_device_list[i].associated_mac)){
-               /* ESP_LOGE("\x1b[34m", "   > %s: mac: %llx, assoc: %llx rssi: %.2f detected: %d", (true == wlan_device_list[i].isAP) ? "AP " : "DEV", wlan_device_list[i].device_mac, wlan_device_list[i].associated_mac, wlan_device_list[i].rssi, wlan_device_list[i].scan_cycle_since_detect);*/
-                
-                bool associated_w_ap = false;
-                for(uint8_t j=0; j < maximum_number_of_APs; j++){
-                    if(wlan_device_list[j].device_mac == wlan_device_list[i].associated_mac){
-                        associated_w_ap = true;
-                        break;
-                    }
-                }
-
-                if(associated_w_ap == false){
-                    if(0 == wlan_device_list[i].associated_mac){
-                        wlan_device_list[i].print_no_con_sta();
-                    }
-                    else{
-                        wlan_device_list[i].print_sta();
-                    }
-                }
-                
-            }
-        }
-    }
-
-}
-
-uint16_t Wlan::count_sta_on_channel(uint8_t channel){   
-
-    uint16_t num_of_devices = 0;
-
-    for(uint8_t i =0; i < (maximum_number_of_APs + maimum_number_of_STAs); i++){
-        if((wlan_device_list[i].device_mac != 0) && (wlan_device_list[i].channel == channel) && (false == wlan_device_list[i].isAP)){
-            num_of_devices++;
-        }
-    }
-    return num_of_devices;
-}
-
-uint16_t Wlan::count_devices_connected_to_AP(uint64_t ap_mac){
-    uint16_t num_of_devices = 0;
-
-    for(uint8_t i =0; i < (maximum_number_of_APs + maimum_number_of_STAs); i++){
-        if((wlan_device_list[i].device_mac != 0) && (wlan_device_list[i].associated_mac == ap_mac)){
-            num_of_devices++;
-        }
-    }
-    return num_of_devices;
-}
-
-uint16_t  Wlan::count_all_sta(void){
-    uint16_t num_of_devices = 0;
-
-    for(uint8_t i =0; i < (maximum_number_of_APs + maimum_number_of_STAs); i++){
-        if((wlan_device_list[i].device_mac != 0) && (false == wlan_device_list[i].isAP)){
-            num_of_devices++;
-        }
-    }
-    return num_of_devices;
-}
-
-uint16_t  Wlan::count_ap_on_channel(uint8_t channel){
-    uint16_t num_of_devices = 0;
-
-    for(uint8_t i =0; i < (maximum_number_of_APs + maimum_number_of_STAs); i++){
-        if((wlan_device_list[i].device_mac != 0) && (wlan_device_list[i].channel == channel) && (true == wlan_device_list[i].isAP)){
-            num_of_devices++;
-        }
-    }
-    return num_of_devices;
-}
-
 float Wlan::estimate_ap_dist_from_rssi(int8_t rssi){
 
     constexpr float ap_txpwr_at1m{-35.0};   /* measured tx power in dBm at 1 meter (just guessing not measured cause lazy) */
@@ -391,347 +305,79 @@ float Wlan::estimate_ap_dist_from_rssi(int8_t rssi){
     return -1.0;
 }
 
-uint16_t  Wlan::count_all_ap(void){
-    uint16_t num_of_devices = 0;
-
-    for(uint8_t i =0; i < (maximum_number_of_APs + maimum_number_of_STAs); i++){
-        if((wlan_device_list[i].device_mac != 0) && (true == wlan_device_list[i].isAP)){
-            
-            // ESP_LOGI("\x1b[34m", "isap: %s ssid: %s %12llx - %12llx RSSI %.0f CH: %02d last scan:%d", 
-            //             ((true == wlan_device_list[i].isAP) ? "AP" : "STA"),
-            //             wlan_device_list[i].ssid,
-            //             wlan_device_list[i].device_mac,
-            //             wlan_device_list[i].associated_mac,
-            //             wlan_device_list[i].rssi, 
-            //             wlan_device_list[i].channel,
-            //             wlan_device_list[i].scan_cycle_since_detect
-            //             );
-            num_of_devices++;
-        }
-    }
-    return num_of_devices;
-}
-
-esp_err_t Wlan::add_device_to_dev_list(Wlan::wlan_scan_devices_t new_device){
-
-
-    Wlan::wlan_scan_devices_t* first_empty_slot = nullptr;
-
-    /* check if device is already present in list */
-    auto found_obj = std::find_if(Wlan::wlan_device_list.begin(), Wlan::wlan_device_list.end(), [new_device, &first_empty_slot](wlan_scan_devices_t& obj) {
-
-        if((nullptr == first_empty_slot) && (0 == obj.device_mac)){
-            first_empty_slot = &obj;
-        }
-        
-        return obj.device_mac == new_device.device_mac;
-    });
-
-    if(found_obj == Wlan::wlan_device_list.end()){  /* device not in device list, add it.*/
-
-        if(first_empty_slot == nullptr){
-            /* no space left in list, clear less important devs. */
-            ESP_LOGI(NETWORK::Wlan::log_label, "no space left for device");
-            return ESP_FAIL;
-        }
-
-        first_empty_slot->device_mac = new_device.device_mac;
-        first_empty_slot->associated_mac = new_device.associated_mac;
-        first_empty_slot->channel = new_device.channel;
-        first_empty_slot->isAP = new_device.isAP;
-        first_empty_slot->rssi = new_device.rssi;
-        first_empty_slot->scan_cycle_since_detect = 0;
-        first_empty_slot->ssid = std::string(new_device.ssid);  /* this does deep copy */
-        /*first_empty_slot->print_dev_collected();*/
-
-    }
-    else{
-
-        if(new_device.rssi != -99){
-            found_obj->rssi = new_device.rssi;
-        }
-        found_obj->associated_mac = new_device.associated_mac;
-        found_obj->channel = new_device.channel;
-        found_obj->scan_cycle_since_detect = 0;
-        found_obj->isAP = new_device.isAP;
-        found_obj->ssid = std::string(new_device.ssid);  /* this does deep copy */
-    }
-
-    return ESP_OK;
-}
-
-esp_err_t Wlan::collect_wifi_device(Wlan::wlan_scan_devices_t pckt_source_device){
-
-        if((pckt_source_device.device_mac > 0) && (pckt_source_device.device_mac != pckt_source_device.associated_mac)){    /* if both macs are the same, this is a packet from AP, disregard.*/
-
-            /* Add devices that are mentioned as captured packet source */
-            if(pckt_source_device.device_mac > 0){
-                Wlan::add_device_to_dev_list(pckt_source_device);
-            }
-
-            /* Add devices that are mentioned as destination address in captured packet, set rssi to -99 as we did not recive packet from them so no idea where they are*/
-            if(pckt_source_device.associated_mac > 0){
-
-                uint64_t temp_dev_mac = pckt_source_device.device_mac;
-                pckt_source_device.device_mac = pckt_source_device.associated_mac;
-                pckt_source_device.associated_mac = temp_dev_mac;
-                pckt_source_device.rssi = -99;
-                pckt_source_device.isAP = false;
-                pckt_source_device.ssid = "";
-                Wlan::add_device_to_dev_list(pckt_source_device);
-            }
-        
-        }
-
-        return ESP_OK;
-    }
-
 void Wlan::wlan_promiscuous_handler(void *buff, wifi_promiscuous_pkt_type_t type)
 {
-
-    /*if ((type != WIFI_PKT_DATA) && (type != WIFI_PKT_MGMT))
-        return;*/
-
-    if(type != WIFI_PKT_DATA){
+    if (type != WIFI_PKT_DATA || buff == nullptr || sniffd_pkt_queue == nullptr)
+    {
         return;
     }
 
-    const wifi_promiscuous_pkt_t *ppkt = (wifi_promiscuous_pkt_t *)buff;
-    const wifi_ieee80211_packet_t *ipkt = (wifi_ieee80211_packet_t *)ppkt->payload;
-    const wifi_ieee80211_mac_hdr_t *hdr = &ipkt->hdr;
-
-    wlan_scan_devices_t pckt_source_device;
-
-    pckt_source_device.device_mac = ((uint64_t)hdr->addr2[0] << 40) | ((uint64_t)hdr->addr2[1] << 32) | ((uint64_t)hdr->addr2[2] << 24) | ((uint64_t)hdr->addr2[3] << 16) | ((uint64_t)hdr->addr2[4] << 8) | hdr->addr2[5];
-    if(pckt_source_device.device_mac >= 0xffffffffffff){
-        pckt_source_device.device_mac = 0;
-    }
-
-    pckt_source_device.associated_mac = ((uint64_t)hdr->addr3[0] << 40) | ((uint64_t)hdr->addr3[1] << 32) | ((uint64_t)hdr->addr3[2] << 24) | ((uint64_t)hdr->addr3[3] << 16) | ((uint64_t)hdr->addr3[4] << 8) | hdr->addr3[5];
-    if(pckt_source_device.associated_mac >= 0xffffffffffff){
-        pckt_source_device.associated_mac = 0;
-    }
-
-    pckt_source_device.rssi = ppkt->rx_ctrl.rssi;
-    pckt_source_device.channel = ppkt->rx_ctrl.channel;
-    pckt_source_device.isAP = false;
-    collect_wifi_device(pckt_source_device);
-}
-
-void Wlan::calculate_nearby_dev_statistics(wlan_manager_stats_t &statistics, Wlan::Wlan_access_point &associated_ap){
+    const auto *ppkt = static_cast<const wifi_promiscuous_pkt_t *>(buff);
     
-    statistics.num_of_ap = 0;
-    statistics.num_of_sta = 0;
-    statistics.num_of_ap_current_channel = 0;
-    statistics.num_of_sta_current_channel = 0;
-    statistics.num_of_sta_connected_to_ap = 0;
-    statistics.num_of_espressif_devices = 0;
+    // Guard against malformed/truncated frames shorter than the 24-byte MAC header
+    if (ppkt->rx_ctrl.sig_len < sizeof(wifi_ieee80211_mac_hdr_t)) {
+        return;
+    }
 
-    std::for_each(Wlan::wlan_device_list.begin(),Wlan::wlan_device_list.end(), [&statistics, associated_ap](wlan_scan_devices_t& device) {
+    /* Seems legit, expect longer processing, better lock it. */
+    std::unique_lock<std::mutex> sniff_guard(Wlan::sniff_cb_mutex,std::try_to_lock);
 
-        statistics.channel = associated_ap.channel;
+    if(false == sniff_guard.owns_lock())
+    {
+        return;
+    }
 
-        if(0 != device.device_mac){
+    const auto *hdr = reinterpret_cast<const wifi_ieee80211_mac_hdr_t *>(ppkt->payload);
 
-            if(true == device.isAP){
-                statistics.num_of_ap++;
-
-                if(statistics.channel == device.channel){
-                    statistics.num_of_ap_current_channel++;
-                }
-            }
-            else{
-                statistics.num_of_sta++;
-
-                if(statistics.channel == device.channel){
-                    statistics.num_of_sta_current_channel++;
-
-                    if(associated_ap.device_mac == device.associated_mac){
-                        statistics.num_of_sta_connected_to_ap++;
-                    }
-                }
-            }
-
-            for(uint16_t i = 0; i < std::size(espressif_macs); i++){
-                if((device.device_mac >> 24) == espressif_macs[i]){
-                    statistics.num_of_espressif_devices++;
-                    break;
-                }
-            }
-
-          /*ESP_LOGI(NETWORK::Wlan::log_label, "dev: %s", known_device_by_mac(device.device_mac));*/
-        } 
-    });
-
-    return;
-}
-/* Initialize Wi-Fi as sta and set scan method */
-esp_err_t Wlan::fastScan(void)
-{
-    esp_err_t retStatus = ESP_OK;
+    /* Check if one either source or dest address is from our AP */
+    char this_ap_mac[6] = { 0x20,0xE1,0x5D,0xBC,0x9A,0x80 };
+    char invalid_mac[6] = { 0xFF,0xFF,0xFF,0xFF,0xFF,0xFF };    /* TODO: there is probably an easier way, invert and compare to 0?? */
     
+    SniffedPacketInfo info;
+    std::memcpy(&info.hdr, hdr, sizeof(wifi_ieee80211_mac_hdr_t));
+    info.rssi =     ppkt->rx_ctrl.rssi;
+    info.channel =  ppkt->rx_ctrl.channel;
+    info.sig_len =  ppkt->rx_ctrl.sig_len;
 
-    vTaskDelay(100 / portTICK_PERIOD_MS);       /* wait a little bit, to let other tasks pause*/
+    xQueueSend(sniffd_pkt_queue, &info, 0);
 
-    if (wlan_state_t::NOT_INITIALIZED == wlan_state)
+    uint8_t to_from_ds = (hdr->frame_ctrl >> 8) & 0x03;
+
+    Wlan::sniffed_device_t sniff_ap_dev;
+    Wlan::sniffed_device_t sniff_sta_dev;
+
+    if(0b01 == to_from_ds)
     {
-        retStatus = this->init();
+        /* ADDR1 = AP, ADDR2 = STA */
+        sniff_ap_dev =  hdr->addr1;
+        sniff_sta_dev = hdr->addr2;
+    }
+    else if(0b10 == to_from_ds)
+    {
+        /* ADDR1 = STA, ADDR2 = AP */
+        sniff_ap_dev =  hdr->addr2;
+        sniff_sta_dev = hdr->addr1;
+    }
+    else
+    {
+       return;
     }
 
-    /* NOTE: W (609) wifi:sta_scan: STA is connecting, scan are not allowed!*/
-    if (wlan_state_t::NOT_CONNECTED == wlan_state ||
-        wlan_state_t::WAITING_EVENT_STA_CONNECT == wlan_state ||
-        wlan_state_t::WAITING_EVENT_STA_GOT_IP == wlan_state)
-    {
-
-        
-        esp_wifi_disconnect();
-       /*esp_wifi_set_config(...);
-        esp_wifi_connect();*/
-        /*esp_wifi_set_mode(WIFI_MODE_STA);*/
-       // esp_wifi_start();
-        /*retStatus = ESP_FAIL;*/
-
-        ESP_LOGI(NETWORK::Wlan::log_label, "STA is connecting, scan are not allowed!");
-        /*esp_wifi_disconnect();*/
-        /*retStatus = esp_wifi_stop();
-        wlan_state = tWlanState::wlanState_initCompleted;*/
-        vTaskDelay(1000 / portTICK_PERIOD_MS);
-
-        /*esp_wifi_set_mode(WIFI_MODE_STA);*/
-        /*esp_wifi_start();*/
-        retStatus = ESP_OK;
+    /* The AP we are connected to shows up in header, so mark both as associated with current AP (NOTE: also counts this ESP device) */
+    if((0 == memcmp(sniff_ap_dev.bssid, this_ap_mac, 6))){
+        sniff_ap_dev.assoc = true;
+        sniff_sta_dev.assoc = true;
     }
 
-    if (ESP_OK == retStatus)
+    if(0 != memcmp(sniff_sta_dev.bssid, invalid_mac, 6))
     {
-        
-
-        constexpr const uint16_t scan_time_per_channel_ms{100}; /* 500 */
-        constexpr const uint16_t scan_time_home_dwell_ms{250};  /* 250 */
-        constexpr const uint16_t scan_time_extra_margin_ms{250};   /* 2000 */
-
-        constexpr const wifi_scan_config_t scan_config = { 
-            .show_hidden = true, 
-            .scan_type = WIFI_SCAN_TYPE_PASSIVE, 
-            .scan_time = {.passive = scan_time_per_channel_ms}, 
-            .home_chan_dwell_time = scan_time_home_dwell_ms
-        };
-
-        ESP_LOGI(NETWORK::Wlan::log_label_scan, "Starting scan: Passive AP scan + Promiscous STA nearby scan");
-        ESP_LOGI(NETWORK::Wlan::log_label_scan, "Scan will take: %d ms", ((13 * (scan_time_per_channel_ms + scan_time_home_dwell_ms)) + scan_time_extra_margin_ms));
-
-        esp_wifi_set_promiscuous_rx_cb(&wlan_promiscuous_handler);
-        esp_wifi_set_promiscuous(true);
-
-        /* create space for AP scans */
-        memset(ap_info, 0, sizeof(ap_info));
-        retStatus = esp_wifi_scan_start(&scan_config, true);
-        if(ESP_OK == retStatus){    /* scan has strated succesfully */
-            /* scan is ongoing wait for it to finish. Could use wifi_event::SCAN_FINISHED but do not trust it completely so keep it simple.*/
-            vTaskDelay(((12 * (scan_time_per_channel_ms + scan_time_home_dwell_ms)) + scan_time_extra_margin_ms) / portTICK_PERIOD_MS);
-        }
-        /* scan finished, turn off promiscous mode. */
-        esp_wifi_set_promiscuous(false);
+        xQueueSend(Wlan::sniffd_sta_queue, &sniff_sta_dev, 0);
     }
 
-    if (ESP_OK == retStatus)
+    if(0 != memcmp(sniff_ap_dev.bssid, invalid_mac, 6))
     {
-        retStatus = esp_wifi_scan_get_ap_records(&num_of_active_ap_scanned, ap_info);
-        ESP_LOGI(NETWORK::Wlan::log_label_scan, "AP records returned: %d", retStatus);
+        xQueueSend(Wlan::sniffd_ap_queue, &sniff_ap_dev, 0);
     }
-    if (ESP_OK == retStatus)
-    {
-        /* new scan results are ready, before updating devices list, prune the list of old or weak devices */
-        for (uint16_t i = 0; i < (maximum_number_of_APs + maimum_number_of_STAs); i++)
-        {
-            wlan_device_list[i].scan_cycle_since_detect++;
-
-            /* prune the list - delete old scans */
-            if (wlan_device_list[i].scan_cycle_since_detect >= 8)
-            {
-                wlan_device_list[i].associated_mac = 0;
-                wlan_device_list[i].device_mac = 0;
-                wlan_device_list[i].isAP = false;
-                wlan_device_list[i].channel = 0;
-                wlan_device_list[i].ssid = "";
-            }
-        }
-
-        for (auto& access_point : access_point_list) {
-            access_point.print();
-        }
-
-       
-
-        std::for_each(std::begin(ap_info), std::end(ap_info), [&](wifi_ap_record_t& ap_record)
-        {
-
-            wlan_scan_devices_t new_ap_device;
-            new_ap_device.device_mac = 0x00 | ((uint64_t)ap_record.bssid[0] << 40) | ((uint64_t)ap_record.bssid[1] << 32) | ((uint64_t)ap_record.bssid[2] << 24) | ((uint64_t)ap_record.bssid[3] << 16) | ((uint64_t)ap_record.bssid[4] << 8) | ap_record.bssid[5];
-
-            if( 0x00 != new_ap_device.device_mac){
-                
-                new_ap_device.associated_mac = 0U;
-                new_ap_device.rssi = ap_record.rssi;
-                new_ap_device.isAP = true;
-                new_ap_device.channel = ap_record.primary;
-                new_ap_device.ssid = (char*)ap_record.ssid;
-                new_ap_device.scan_cycle_since_detect = 0U;
-
-                // for(auto& access_point : Wlan::access_point_list){
-
-                //     if(0 == strncmp((char*)ap_record.ssid, access_point.ssid, 30)){
-                //         access_point.device_mac = new_ap_device.device_mac;
-                //         access_point.channel = new_ap_device.channel;
-                //         access_point.last_seen = 0;
-
-                //         ESP_LOGI("","AP is currently present: %s, mac: %llx, CH:%d", ap_record.ssid, access_point.device_mac, access_point.channel);
-                //     }
-                // }
-                if( 0 == strncmp(new_ap_device.ssid.c_str(),(const char*)_wifiConfig.sta.ssid, 30)){
-
-                    Wlan_access_point& access_point = NETWORK::Wlan::access_point_list[0u];
-                    access_point.device_mac = new_ap_device.device_mac;
-                    access_point.channel = new_ap_device.channel;
-                    access_point.last_seen = 0;
-
-                    ESP_LOGI("","AP is currently present: %s, mac: %llx, CH:%d", ap_record.ssid, access_point.device_mac, access_point.channel);
-                }
-
-                /*new_ap_device.print_ap();*/
-                Wlan::collect_wifi_device(new_ap_device);
-            } 
-        });
-
-        // for (int i = 0; (i < 100/*maximum_number_of_APs*/); i++){
-        //     wlan_device_list[i].print_ap();
-        // }
-        
-        /* process the results of promiscous scan - to get the number of devices on the same channel, or neerby*/
-        calculate_nearby_dev_statistics(Wlan::statistics, Wlan::access_point_list[Wlan::associated_ap_index]);
-
-        ESP_LOGI(NETWORK::Wlan::log_label_scan, "Scan has finished.");
-        if(maximum_number_of_APs > num_of_active_ap_scanned){
-            ESP_LOGI(NETWORK::Wlan::log_label_scan, "number of APs = %u", num_of_active_ap_scanned);
-        }
-        else{
-            ESP_LOGW(NETWORK::Wlan::log_label_scan, "number of APs is greater than %u, no more slots in memory!", num_of_active_ap_scanned);
-        }
-        
-        ESP_LOGI(NETWORK::Wlan::log_label_scan, "number of devices connected via this AP: %3d", Wlan::statistics.num_of_sta_connected_to_ap);
-        ESP_LOGI(NETWORK::Wlan::log_label_scan, "number of devices on CH%2d: STA: %3d, AP: %3d", statistics.channel, Wlan::statistics.num_of_sta_current_channel, statistics.num_of_ap_current_channel);
-        ESP_LOGI(NETWORK::Wlan::log_label_scan, "number of devices near me: STA: %3d, AP: %3d", statistics.num_of_sta, Wlan::statistics.num_of_ap);
-        ESP_LOGI(NETWORK::Wlan::log_label_scan, "number of espressif devices: %3d", Wlan::statistics.num_of_espressif_devices);
-        print_collected_device();
-        
-    }
-
-    if (ESP_OK != retStatus)
-    {
-        ESP_LOGE(NETWORK::Wlan::log_label, "Scan returned /w fail status.");
-    }
-    return retStatus;
 }
 
 void task_wlan_manager(void *parameters){
@@ -741,23 +387,22 @@ void task_wlan_manager(void *parameters){
         constexpr uint16_t WIFI_CONNECTION_CHECK_DELAY_SEC{5};
         constexpr uint16_t WIFI_CONNECTION_ATTEMPT_TIMEOUT_SEC{20};
         constexpr uint16_t WIFI_PAUSE_BEFORE_RECONNECT_ATTEMPT_SEC{20};
-        constexpr uint16_t WIFI_NETWORK_STATISTICS_SCAN_PERIOD_SEC{60};
 
         ESP_LOGI(NETWORK::Wlan::network_tag, "WIFI TASK STARTED");
 
-        /* [INIT] */
-        /* [INACTIVE] */
-        /* [STANDBY]-----------------------------------------------------------A-- [AP_ACTIVE]              */
-        /* l--> (WIFI_EVENT_STA_START) -> [WAITING_EVENT_STA_CONNECT]                 l--> soft_reset         */
-        /* l--> (WIFI_EVENT_STA_CONNECTED) -> [WAITING_EVENT_STA_GOT_IP]                                             */
-        /* l--> (IP_EVENT_STA_GOT_IP) -> [connection_ok]                                                    */
-
+//#define NETWORK_SCAN_EN
+#ifdef NETWORK_SCAN_EN
+        Wlan::sniffd_pkt_queue =    xQueueCreate(32, sizeof(Wlan::SniffedPacketInfo));
+        Wlan::sniffd_ap_queue =     xQueueCreate(50, sizeof(Wlan::sniffed_device_t));
+        Wlan::sniffd_sta_queue =    xQueueCreate(100, sizeof(Wlan::sniffed_device_t));
+#endif
 
         for(;;)
         {
             auto wlan_iface_status = wlan_interface.get_wlan_state();
+            auto wlan_control_command = wlan_interface.wlan_control.load();
 
-            ESP_LOGI(NETWORK::Wlan::network_tag, "Wlan state machine %s", Wlan::wlan_state_to_cstr(wlan_iface_status));
+            /*ESP_LOGI(NETWORK::Wlan::network_tag, "Wlan state machine %s", Wlan::wlan_state_to_cstr(wlan_iface_status));*/
             if(Wlan::wlan_state_t::ER_UNABLE_TO_LOCK == wlan_iface_status){
                 continue;
             }
@@ -778,54 +423,69 @@ void task_wlan_manager(void *parameters){
 
                 case Wlan::wlan_state_t::INTERFACE_DOWN:
                 {
-                    auto set_wlam_mode_to_nan = []() -> esp_err_t
+                    auto set_wlam_mode_to_null = []() -> esp_err_t
                     {
                         std::unique_lock<std::mutex> wlan_iface_guard(Wlan::wifi_driver_mutex, std::try_to_lock);
-                        esp_err_t res = (true == wlan_iface_guard.owns_lock()) ? ESP_OK : ESP_FAIL;
+                        if (false == wlan_iface_guard.owns_lock())
+                        {
+                            return ESP_FAIL;
+                        }
 
                         wifi_mode_t mode = WIFI_MODE_NULL;
                         esp_err_t er = esp_wifi_get_mode(&mode);
 
-                        if((ESP_OK == er) && (mode != WIFI_MODE_NAN))
+                        if((ESP_OK == er) && (mode != WIFI_MODE_NULL))
                         {
-                            esp_wifi_set_mode(WIFI_MODE_NAN);
+                            er = esp_wifi_set_mode(WIFI_MODE_NULL);
                         }
 
-                        return res;
+                        /* esp_wifi_deinit(); */
+                        /* esp_wifi_clear_default_wifi_driver_and_handlers(p_netif); */
+                        /* esp_netif_destroy(p_netif); */
+
+                        return er;
                     };
 
-                    (void)set_wlam_mode_to_nan();
-
-                    if(Nvs_Manager::config_in_use != user_cfg_basic.rdy_for_update){
+                    if((Nvs_Manager::config_in_use != user_cfg_basic.rdy_for_update) || (Wlan::wlan_control_t::AP_ENABLE == wlan_control_command)){
                         wlan_interface.start_ap();
                         user_cfg_http_server = start_webserver();
                     }
+                    else if((Wlan::wlan_control_t::STA_ENABLE == wlan_control_command))
+                    {
+                        wlan_interface.set_wlan_state(Wlan::wlan_state_t::STA_REQUEST_CONNECT);
+                    }
                     else
                     {
-                        /* IF wifi enabled */
-                        wlan_interface.set_wlan_state(Wlan::wlan_state_t::STA_CONNECT);
+                        /* NOTE: Regarding DEEP SLEEP: apperantly the recommended way in ESP_IDF is to not deinitalize mem, and not unregister event handlers before sleep. esp_wifi_stop is enough. */
+                        /* Wlan::wlan_control_t::DISABLE is a safe place to activate sleep modes. */
+                        /*(void)set_wlam_mode_to_null();*/
                     }
+
                     break;
                 }
 
-                case Wlan::wlan_state_t::STA_CONNECT:
+                case Wlan::wlan_state_t::STA_REQUEST_CONNECT:
                 {
                     auto request_wlan_connect = []() -> esp_err_t {
                         std::unique_lock<std::mutex> wlan_iface_guard(Wlan::wifi_driver_mutex, std::try_to_lock);
-                        esp_err_t res = (true == wlan_iface_guard.owns_lock()) ? ESP_OK : ESP_FAIL;
+                        if (false == wlan_iface_guard.owns_lock())
+                        {
+                            return ESP_FAIL;
+                        }
 
                         wifi_mode_t mode = WIFI_MODE_NULL;
                         esp_err_t er = esp_wifi_get_mode(&mode);
 
                         if((ESP_OK == er) && (mode != WIFI_MODE_STA))
                         {
+                            /*esp_wifi_stop();*/
                             esp_wifi_set_mode(WIFI_MODE_STA);
                         }
                         esp_wifi_start();
                         esp_wifi_set_max_tx_power(8.5 * 4);
                         esp_wifi_connect();
                         
-                        return res;
+                        return ESP_OK;
                     };
 
                     request_wlan_connect();
@@ -842,12 +502,11 @@ void task_wlan_manager(void *parameters){
                     if(( seconds_now - Wlan::switched_state_tm) <= 20)
                     {
                         wlan_interface.wifi_trying_to_connect = (seconds_now - Wlan::switched_state_tm);
-                        ESP_LOGW(NETWORK::Wlan::network_tag, "waiting for wlan connect: %lld sec", wlan_interface.wifi_trying_to_connect);
                     }
                     else
                     {
+                        ESP_LOGW(NETWORK::Wlan::network_tag, "was not able to get EVENT_STA_CONNECT after %ld sec, STA will retry connecting after a brief cooldown", wlan_interface.wifi_trying_to_connect);
                         wlan_interface.set_wlan_state(Wlan::wlan_state_t::STA_REQUEST_DISCONNECT);
-                        ESP_LOGW(NETWORK::Wlan::network_tag, "was unable to connect for: %d sec, will retry in: %d secs", WIFI_CONNECTION_ATTEMPT_TIMEOUT_SEC, WIFI_PAUSE_BEFORE_RECONNECT_ATTEMPT_SEC);
                     }
 
                     break;
@@ -860,16 +519,9 @@ void task_wlan_manager(void *parameters){
                     uint32_t seconds_now = esp_timer_get_sec();
                     if(( seconds_now - Wlan::switched_state_tm) >= 30)
                     {
-                        ESP_LOGI(NETWORK::Wlan::network_tag, "waiting for IP address for too long, will disconnect");
+                        ESP_LOGW(NETWORK::Wlan::network_tag, "was not able to get EVENT_STA_GOT_IP after %ld sec, STA will retry connecting after a brief cooldown", (seconds_now - Wlan::switched_state_tm));
                         wlan_interface.set_wlan_state(Wlan::wlan_state_t::STA_REQUEST_DISCONNECT);  /* NOTE: not really well tested this one... */
-                        /* wlan_interface.set_wlan_state(Wlan::wlan_state_t::INTERFACE_DOWN);*/
                     }
-                    break;
-                }
-
-                case Wlan::wlan_state_t::STA_CONNECTION_ESTABLISHED:
-                {
-                    wlan_interface.set_wlan_state(Wlan::wlan_state_t::STA_CONNECTED_RDY);
                     break;
                 }
 
@@ -877,59 +529,156 @@ void task_wlan_manager(void *parameters){
                 {
                     wlan_interface.statistics.connection_ok_sec += WIFI_CONNECTION_CHECK_DELAY_SEC;
                     wlan_interface.wifi_trying_to_connect = 0;
+
+                    if(Wlan::wlan_control_t::STA_ENABLE != wlan_control_command)
+                    {
+                        wlan_interface.set_wlan_state(Wlan::wlan_state_t::STA_REQUEST_DISCONNECT);
+                    }
+
                     break;
                 }
 
                 case Wlan::wlan_state_t::STA_DISCONNECTED:
                 {
-                    /* TODO: wait before reconnecting. */
-                    vTaskDelay((1000) / portTICK_PERIOD_MS);
-                    wlan_interface.set_wlan_state(Wlan::wlan_state_t::INTERFACE_DOWN);
+                    uint32_t seconds_now = esp_timer_get_sec();
+                    if(Wlan::wlan_control_t::STA_ENABLE != wlan_control_command)
+                    {
+                        wlan_interface.set_wlan_state(Wlan::wlan_state_t::STA_REQUEST_DISCONNECT);
+                    }
+
+                    if(( seconds_now - Wlan::switched_state_tm) >= 30)
+                    {
+                        wlan_interface.set_wlan_state(Wlan::wlan_state_t::STA_REQUEST_DISCONNECT);
+                    }
+
                     break;
                 }
 
                 /* TODO: think about if wlan should be completely deinitialized before going to sleep? probably not, disconnect is enough */
-                case Wlan::wlan_state_t::POWERING_DOWN:
                 case Wlan::wlan_state_t::STA_REQUEST_DISCONNECT:
                 {
                     wlan_interface.statistics.connection_ok_sec = 0;
                     wlan_interface.wifi_trying_to_connect = 0;
 
                     auto disconnect_stop_sta = []() -> esp_err_t {
+
+                        constexpr uint16_t sta_stop_poll_cycle_ms{10};
+                        constexpr uint16_t sta_stop_event_timeout_ms{3000/sta_stop_poll_cycle_ms};
+
                         std::unique_lock<std::mutex> wlan_iface_guard(Wlan::wifi_driver_mutex, std::try_to_lock);
-                        esp_err_t res = (true == wlan_iface_guard.owns_lock()) ? ESP_OK : ESP_FAIL;
+                        if (false == wlan_iface_guard.owns_lock())
+                        {
+                            return ESP_ERR_NOT_ALLOWED;
+                        }
 
                         esp_wifi_disconnect();
+
+                        wlan_interface.sta_stop_event.store(0);
                         esp_wifi_stop();
 
-                        /* esp_wifi_deinit(); */
-                        /* esp_wifi_clear_default_wifi_driver_and_handlers(p_netif); */
-                        /* esp_netif_destroy(p_netif); */
-                        
-                        return res;
+                        /* Wait a bit for STA_STOP confirmation, but do not block for longer than 100ms */
+                        uint16_t sta_stop_timeout = 0;
+                        for(uint16_t sta_stop_timeout = 0; sta_stop_timeout < sta_stop_event_timeout_ms; sta_stop_timeout++)
+                        {
+                            if(wlan_interface.sta_stop_event != 0)
+                            {
+                                break;
+                            }
+                            vTaskDelay(sta_stop_poll_cycle_ms/portTICK_PERIOD_MS);
+                        }
+
+                        return ((sta_stop_timeout + 1) == sta_stop_event_timeout_ms) ? ESP_OK : ESP_FAIL;
                     };
 
-                    disconnect_stop_sta();
+                    esp_err_t res = disconnect_stop_sta();
+                    if(ESP_OK != res)
+                    {
+                        ESP_LOGW(NETWORK::Wlan::network_tag, "esp disconnect/ stop failed with status: %s", esp_err_to_name(res));
+                    }
 
-                    ESP_LOGI(NETWORK::Wlan::log_label, "stopping wlan iface");
                     wlan_interface.set_wlan_state(Wlan::wlan_state_t::INTERFACE_DOWN);
+                    break;
+                }
+
+                case Wlan::wlan_state_t::AP_STARTING:
+                {
+
+                    wifi_config_t& provisioning_config = Wlan::provisioning_ap_config;
+
+
+                    auto configure_a_start_ap = [&provisioning_config]() -> esp_err_t {
+                        std::unique_lock<std::mutex> wlan_iface_guard(Wlan::wifi_driver_mutex, std::try_to_lock);
+                        if (false == wlan_iface_guard.owns_lock())
+                        {
+                            return ESP_FAIL;
+                        }
+
+                        esp_netif_create_default_wifi_ap();
+
+                        wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+                        esp_err_t res = esp_wifi_init(&cfg);
+
+                        res = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &(Wlan::network_event_handler), nullptr, nullptr);
+
+                        Wlan::Wlan_access_point espap_provisioning_wlan = get_esp_ap_provisioning_credentials();
+
+                        /* but actually change the AP credentials to the ones in network_credentials.h */
+                        snprintf((char*)provisioning_config.ap.ssid, sizeof(provisioning_config.ap.ssid), "%s", espap_provisioning_wlan.ssid);
+                        snprintf((char*)provisioning_config.ap.password, sizeof(provisioning_config.ap.password), "%s", espap_provisioning_wlan.passwd);
+                        provisioning_config.ap.ssid_len = strlen((char*)provisioning_config.ap.ssid);
+
+                        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+                        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &provisioning_config));
+                        ESP_ERROR_CHECK(esp_wifi_start());
+
+                        esp_netif_ip_info_t ip_info;
+                        esp_netif_t *ap_netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+
+                        // esp_netif_ip_info_t ip;
+                        // IP4_ADDR(&ip.ip, 192,168,1,1);
+                        // IP4_ADDR(&ip.gw, 192,168,1,1);
+                        // IP4_ADDR(&ip.netmask, 255,255,255,0);
+
+                        // esp_netif_dhcps_stop(ap_netif);
+                        // esp_netif_set_ip_info(ap_netif, &ip);
+                        // esp_netif_dhcps_start(ap_netif);
+
+                        if (ap_netif &&
+                            esp_netif_get_ip_info(ap_netif, &ip_info) == ESP_OK)
+                        {
+                            ESP_LOGI("wifi_AP","AP IP: " IPSTR, IP2STR(&ip_info.ip));
+                        }
+                        
+                        return ESP_OK;
+                    };
+
+                    configure_a_start_ap();
+                    ESP_LOGI("wifi_AP", "wifi_init_softap finished. SSID:%s password:%s channel:%d", provisioning_config.ap.ssid, provisioning_config.ap.password, provisioning_config.ap.channel);
+
+                    wlan_interface.set_wlan_state(Wlan::wlan_state_t::AP_ACTIVE_RDY);
                     break;
                 }
 
                 case Wlan::wlan_state_t::AP_ACTIVE_RDY:
                 {
-                    /* TODO: */
+                    /* Do nothing basically */
+                    if(Wlan::wlan_control_t::AP_ENABLE != wlan_control_command)
+                    {
+                        /*wlan_interface.set_wlan_state(Wlan::wlan_state_t::STA_REQUEST_DISCONNECT);*/
+                    }
+                    
                     break;
                 }
 
                 default:
                 {
                     /* something's not right, I can feel it. */
+                    wlan_interface.set_wlan_state(Wlan::wlan_state_t::_UNDEFINED);
                     break;
                 }
             }
 
-/*#define NETWORK_SCAN_EN*/
+//#define NETWORK_SCAN_EN
 #ifdef NETWORK_SCAN_EN
             /* if enabled, run promiscous network scan to see how crowded is the space */
             if(wlan_interface.scan_period_counter < (WIFI_NETWORK_STATISTICS_SCAN_PERIOD_SEC/WIFI_CONNECTION_CHECK_DELAY_SEC))
@@ -938,37 +687,75 @@ void task_wlan_manager(void *parameters){
             }
             else
             {
-                switch(((Wlan::wlan_state_t)wlan_interface.get_wlan_state()))
-                {
-                    case Wlan::wlan_state_t::inactive:
-                    case Wlan::wlan_state_t::sta_wait_for_ip:
+                
+                wlan_interface.scan_period_counter = 0;
+                
+                switch(wlan_iface_status){
+                    case Wlan::wlan_state_t::INTERFACE_DOWN:
                     case Wlan::wlan_state_t::STA_CONNECTION_ESTABLISHED:
                     case Wlan::wlan_state_t::STA_CONNECTED_RDY:
-                    /*case Wlan::wlan_state_t::AP_ACTIVE_RDY:*/
                     {
-                        if(ESP_OK == wlan_interface.fastScan()){
-                            wlan_interface.scan_period_counter = 0;
-                            /*wlan_interface.disconnect_power_off();*/
-                        }
+                        auto ap_fast_scan = [](){
+                            std::unique_lock<std::mutex> wlan_iface_guard(Wlan::wifi_driver_mutex, std::try_to_lock);
+                            if (false == wlan_iface_guard.owns_lock())
+                            {
+                                return ESP_FAIL;
+                            }
 
+                            switch(Wlan::scan_state.load())
+                            {
+                                case Wlan::scan_state_t::IDLE:
+                                {
+                                    esp_wifi_set_promiscuous_rx_cb(&Wlan::wlan_promiscuous_handler);
+                                    esp_wifi_set_promiscuous_filter(&(Wlan::data_pkt_mask));
+                                    esp_wifi_set_promiscuous(true);
+
+                                    ESP_LOGW(NETWORK::Wlan::network_tag, "Network scan start.");
+                                    esp_err_t res = esp_wifi_scan_start(&Wlan::ap_scan_config, false);
+                                    Wlan::scan_state.store(Wlan::scan_state_t::SCANNING);
+                                    break;
+                                }
+                                case Wlan::scan_state_t::SCANNING:
+                                {
+                                    /* Do nothing, wait for SCAN_DONE event */
+                                    break;
+                                }
+                                case Wlan::scan_state_t::DONE:
+                                {
+                                    /* Print results and return */
+                                    ESP_LOGW(NETWORK::Wlan::network_tag, "Network scan done.");
+                                    wlan_interface.print_scanned_aps();
+                                    esp_wifi_set_promiscuous(false);
+
+                                    Wlan::scan_state.store(Wlan::scan_state_t::IDLE);
+                                    break;
+                                }
+                            }
+
+                            return ESP_OK;
+                        };
+
+                        ap_fast_scan();
+                        wlan_interface.process_sniff_devices();
+
+                        
+                        /*Wlan::sniffer_print_task();*/
+                            
+                        /* separate, run promiscous scan or run regular AP scan. */
                         break;
                     }
-
                     default:
                     {
+                        ESP_LOGW(NETWORK::Wlan::network_tag, "Current wlan_interface_state does not support scanning.");
                         break;
                     }
                 }
             }
 #endif /* NETWORK_SCAN_EN */
 
-            /*xTaskResumeAll();*/
             Wlan::wifi_ext_task_inhibit_flag = false;
-            vTaskDelay((WIFI_CONNECTION_CHECK_DELAY_SEC * 1000) / portTICK_PERIOD_MS);
+            vTaskDelay((10) / portTICK_PERIOD_MS);
             Wlan::wifi_ext_task_inhibit_flag = true;
-            // /*wifiIF.disconnect_power_off();
-            // vTaskDelay(20000 / portTICK_PERIOD_MS);*/
-            // wifiIF.begin();
         }  
 }
 

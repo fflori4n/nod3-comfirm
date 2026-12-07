@@ -378,7 +378,7 @@ public:
 
     }
 
-    float read_dc_voltage_on_channel(gpio_num_t gpio_num)
+    esp_err_t read_dc_voltage_on_channel(gpio_num_t gpio_num, float* analog_value = nullptr, uint32_t* adc_raw = nullptr)
     {
 
         if ((gpio_num <= GPIO_NUM_NC) || (gpio_num > GPIO_NUM_5))
@@ -386,8 +386,8 @@ public:
             return -1.0;
         }
 
-        for(uint8_t i=0; i < sizeof(adc_active_channels)/sizeof(adc_active_channels[0]); i++){
-
+        for(uint8_t i=0; i < sizeof(adc_active_channels)/sizeof(adc_active_channels[0]); i++)
+        {
             if(adc_active_channels[i] == gpio_num)
             {
                 ESP_LOGI("DC_ANALOGIN","raw: %0.2f, physical: %0.2f", ADC_continous::adc_measurements[(uint8_t)gpio_num].dc_base, (ADC_continous::adc_measurements[(uint8_t)gpio_num].dc_base * ADC_continous::adc_ch_measurement_cfg[(uint8_t)gpio_num].adc_to_voltage_v));
