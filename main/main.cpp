@@ -44,8 +44,8 @@ extern "C" void app_main(void)
     esp_log_level_set("websocket_client", ESP_LOG_DEBUG);
     esp_log_level_set("transport_ws", ESP_LOG_DEBUG);
     esp_log_level_set("trans_tcp", ESP_LOG_DEBUG);
+    esp_log_level_set("sntp", ESP_LOG_DEBUG);
     
-
     /*ESP_LOGI("MAIN","APPLICATION CODE STARTED.");*/
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -169,9 +169,6 @@ esp_err_t Main::init(void){
 
     gpio_config(&io_conf);
     
-    /* Initialize before Network manager gets started */
-    constexpr uint32_t sntp_sync_seconds{30*60*1000};
-    ntpTime.sntp_init("pool.ntp.org", 10000, sntp_sync_seconds);
     /* Init Network manager task */
     xTaskCreatePinnedToCore( NETWORK::task_wlan_manager, "manage_network", 5000, (void*)1, 7, NULL, 0);
 
@@ -387,6 +384,8 @@ void Main::loop(void){
         enter_deep_sleep_w_scheduled_tmr_wake(60000);
     }
 
+    const esp_err_t sntp_sync_result = Ntp_time::sntp_request_sync();
+
 
     // if (ESP_OK == systime_validity)
     // {
@@ -422,6 +421,14 @@ void Main::loop(void){
 
         return report_sent;
     };
+
+    // auto send_network_man_report = []() -> esp_err_t
+    // {
+    //     esp_err_t report_sent = ha_websoc.send_text(websoc_data_buffer, HA_GENERIC_POSITIVE_RESP_KEY, HA_GENERIC_NEGATIVE_RESP_KEY, 10000);
+    //     ESP_LOGW("SYS_INFO", "service data: %s", service_data_buff);
+
+    //     return report_sent;
+    // };
         
     vTaskDelay(4000/portTICK_PERIOD_MS);    /* Load bearing delay */ /* NTP time sync seems to brake weboscket */
     esp_err_t connect_res = ha_websoc.connectAndAuthSocket(3, 12000);
@@ -626,8 +633,8 @@ void Main::loop(void){
     /*ccs811_read_sensor(&ccs811_mox_sensor);*/
 
     fflush(stdout);
-    enter_deep_sleep_w_scheduled_tmr_wake(4*60000);
-    /*vTaskDelay(5000/portTICK_PERIOD_MS);*/
+    enter_deep_sleep_w_scheduled_tmr_wake(2*60000);
+    /*vTaskDelay((4*60000)/portTICK_PERIOD_MS);*/
 
     return;
 }

@@ -73,7 +73,8 @@ public:
         Ntp_time(void);
 
         
-        static esp_err_t sntp_init(const char* sntp_server_url, const uint32_t wait_sync, const uint32_t auto_sync_period);
+        /*static esp_err_t sntp_init(const char* sntp_server_url, const uint32_t wait_sync, const uint32_t auto_sync_period);*/
+        static esp_err_t sntp_request_sync(const uint16_t wait_sync, const time_t sync_timeout_ms, const bool block_sntp_after_synced);
         /*void print_time(time_t& unix_time);*/
         static void start_sntp(void);
        

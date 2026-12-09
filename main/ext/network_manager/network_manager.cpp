@@ -182,7 +182,6 @@ void Wlan::network_event_handler(void *event_handler_arg, esp_event_base_t event
                 case IP_EVENT_STA_GOT_IP:
                 {
                     wlan_interface.set_wlan_state(wlan_state_t::STA_CONNECTED_RDY);
-                    Ntp_time::start_sntp(); /* TODO: is this really the best place to put this??*/
                     break;
                 }
 
